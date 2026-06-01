@@ -1,0 +1,514 @@
+
+---
+title: "[EM1413] - Health Data Science"
+output:
+  html_document:
+    toc: true
+    toc_float: true 
+---
+
+### Global Trends in Mental Health Disorders
+Koray Gecimli - 1003502
+
+
+### Introduction
+#### Research Question
+The aim of this project is to investigate associations among various mental health disorders and to analyze global trends in mental health, focusing on regional differences and temporal changes. 
+
+#### Dataset
+The dataset provides yearly data from 1990 to 2017 (after preprocessing) on the percentage of the population affected by different mental health disorders across regions worldwide, including schizophrenia, bipolar disorder, eating disorders, anxiety disorders, drug use disorders, depression, and alcohol use disorders.
+
+Disclaimer: 
+The dataset used in this project originates from Kaggle(https://www.kaggle.com/datasets/thedevastator/uncover-global-trends-in-mental-health-disorder/data) and references data hosted on Data.world (https://data.world/amitd). The accuracy and validity of the underlying data cannot be independently confirmed. Consequently, all findings should be interpreted with appropriate caution.
+
+
+#### Project Overview
+The analysis begins with data cleaning and preprocessing, including the identification and handling of missing values. Additionally, the variables are described in detail and illustrated with examples to provide a clearer understanding of the dataset.
+
+The exploratory data analysis (EDA) phase examines the distribution of variables and investigates potential relationships between them. This provides an initial understanding of the dataset and offers early insights into possible outcomes of the linear mixed models that will be applied later.
+
+In the modeling phase, three hypotheses are tested using mixed linear models. First, we investigate whether there is a relationship between schizophrenia and other mental health disorders. Second, we examine whether depression depends on the entity. Third, we analyze whether global mental health disorders have worsened over time.
+
+The final part of the project compares a classical machine learning model, decision trees, with a classical statistical model in order to highlight advantages and disadvantages between them
+
+```{r, warning=FALSE, message=FALSE}
+# Libraries
+library(tidyverse)
+library(ggplot2)
+library(maps)
+library(corrplot)
+library(lme4)
+library(rpart)
+library(countrycode)
+library(rpart.plot)
+```
+
+
+### Data cleaning and preprocessing
+#### Loading and Preparing the Dataset
+The dataset is stored in a public GitHub repository, so it does not need to be saved locally. This allows the code to be executed directly without additional setup.
+```{r, warning=FALSE, message=FALSE}
+# Loaoding the data 
+url= "https://raw.githubusercontent.com/kgecim/HealthDataProject/main/Mental%20health%20Depression%20disorder%20Data.csv"
+df <- read.csv(url, fileEncoding = "UTF-8")
+# Preparation 
+df$Code <- NULL # code for the entity, not important - therefore deleted 
+# renaming columns since every column got '...' after the string name
+df <- df %>% rename(Schizophrenia = Schizophrenia....,
+                    Bipolar.disorder = Bipolar.disorder....,
+                    Eating.disorders = Eating.disorders....,
+                    Anxiety.disorders = Anxiety.disorders....,
+                    Drug.use.disorders = Drug.use.disorders....,
+                    Depression = Depression....,
+                    Alcohol.use.disorders = Alcohol.use.disorders....)
+# Convert data that should be numeric to numeric values
+df$Schizophrenia <- as.numeric(df$Schizophrenia)
+df$Bipolar.disorder <- as.numeric(df$Bipolar.disorder)
+df$Eating.disorders <- as.numeric(df$Eating.disorders)
+df$Year <- as.numeric(df$Year)
+```
+
+
+#### Missing Values
+```{r}
+which(!complete.cases(df))[1:10] # here we see that we have missing values starting in row 6469
+df <- df[1:6468,] # cutting rows with missing values
+sum(is.na(df))
+```
+Due to the cutting of our dataframe in the previous step we do not have any missing values left.
+
+
+#### Example Row for getting a better understanding of the data
+```{r}
+# Example: Mental Health in Italy 2017
+print(df[df$Year == 2017 & df$Entity == "Italy", ])
+```
+This example helps to better understand the structure of the data. For Italy in 2017, the prevalence of different mental health disorders is shown. Schizophrenia affected 0.24% of the population, while 1.15% suffered from drug use disorders. The most prevalent mental health disorder was anxiety, with 5.6% of the population affected.
+
+#### Summary of data
+```{r}
+summary(df)
+```
+To conclude the preprocessing stage, we present a summary of the dataset. As shown, the data contains 231 different entities, with observations ranging from 1990 to 2017. In the next section, we will focus on the remaining disorders, examine their distributions, and continue with further exploratory analysis.
+
+### Exploratory Data Analysis
+#### Plotting the distribution of each disorder 
+```{r, warning=FALSE, message=FALSE}
+long_df <- pivot_longer(df, cols = c(Schizophrenia, Bipolar.disorder, Eating.disorders, Anxiety.disorders, Drug.use.disorders, Depression, Alcohol.use.disorders), names_to = "disorder", values_to = "prevelance") # from wide into long format
+
+# since values skewed log mutation so they lie nearer to each other
+long_df <- long_df %>%mutate(prevalence_log = log(prevelance))
+long_df %>% ggplot(aes(x= prevelance, fill=disorder)) + 
+  geom_histogram() + 
+  facet_wrap(vars(disorder), scale="free")
+
+```
+
+**Outcomes**
+
+- The counts are defined at the level of year–entity combinations, e.g. around 600 such combinations with typical prevalence values around 4 for Depression
+
+- Most distributions are a little bit skewed
+
+- Distributions for the disorders are mixed: some appear approximately gamma-like (e.g. E
+eating Ddisorders), while others are closer to a normal distribution (e.g. bipolar disorder, schizophrenia, and depression)
+
+
+In the following section, linear mixed models will be fitted instead of generalized mixed models. Although the data are not perfectly normally distributed which could make generalized linear mixed models a reasonable choice some variables still appear sufficiently close to a normal distribution. Furthermore, both approaches were tested, and the linear mixed models (lmer) showed better performance overall. Therefore this project only uses linear mixed models, one should be aware of this assumption for the further analysis. 
+
+#### Repeated Measures 
+```{r}
+set.seed(222)  # For reproducibility
+sampled_entities <- sample(unique(long_df$Entity), size = 20)  # Adjust the number of entities to make the plot nicer to look otherwise there are too many entities and the plot is too crowded
+
+ggplot(long_df %>% filter(Entity %in% sampled_entities), aes(x = Entity, y = Year, color = disorder)) + # We are using the sampled entities
+  geom_jitter(width = 0.2, height = 0.2, alpha = 0.6) +
+  labs(title = "Repeated Measures per Entity Over Time",
+       x = "Entity",
+       y = "Year",
+       color = "Disorder") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1)) # Rotate x-axis labels
+```
+
+Here we can observe that repeated measurements are available for each entity across multiple years. This is important for mixed linear models because it indicates that the observations are not independent. Measurements taken from the same entity over time are likely to be correlated with each other. Classical linear models assumes independence between observations, and violating this assumption may lead to unreliable results. Mixed linear models are specifically designed to handle repeated measures by incorporating random effects, allowing the model to account for correlations within the same entity over time.
+
+#### Comperative Analyzis 
+In this plot we analyze the prevelance values for each disrder.
+
+```{r, warning=FALSE, message=FALSE}
+ggplot(long_df, aes(x = disorder, y = prevelance, fill = disorder)) +
+  geom_boxplot() +  # Create the boxplot
+  stat_summary(fun = "mean", geom = "point", shape = 18, size = 3, color = "red") +  # Add mean as a red dot
+  labs(
+    title = "Prevelance of Each Mental Disorder",
+    x = "Mental Disorder",
+    y = "Prevalence"
+  ) +
+  theme(
+    axis.title.x=element_blank(),
+    axis.text.x=element_blank(),
+    axis.ticks.x=element_blank()
+  )
+```
+**Output**
+
+- Anxiety disorders show the greatest variability and the highest mean
+
+- Anxiety and Depression together affect the largest proportion of people worldwide. Both disorders also exhibit the highest median and mean prevalence rates, consistently ranging between approximately 3.5% and 4.5%
+
+- In contrast, Schizophrenia and Eating Disorders are comparatively rare, with substantially lower prevalence levels across all observations
+
+#### Correlation Analysis 
+```{r}
+cor_matrix <- cor(df[,c("Schizophrenia", "Bipolar.disorder", "Eating.disorders", 
+                      "Anxiety.disorders", "Drug.use.disorders", 
+                        "Depression", "Alcohol.use.disorders")], 
+                  use = "complete.obs")
+
+# Visualize correlations
+corrplot::corrplot(cor_matrix, method = "circle")
+```
+
+The correlation matrix illustrates the relationships between the prevalence rates of different mental disorders. For example, there is a strong correlation between schizophrenia and eating disorders. This may suggest that certain disorders are related to one another. In the following section, these relationships will be examined in more detail.
+
+### Hypothesis 1 
+**Schizophrenia prevalence is not correlated with other mental disorders**
+
+```{r}
+corrplot(cor_matrix, method = "color", 
+         type = "upper",  # Show the upper part of the matrix
+         tl.col = "black",  # Color of the labels
+         tl.srt = 45,  # Angle of the text labels
+         col = colorRampPalette(c("blue", "white", "red"))(200),  # Color palette
+         title = "Correlation Matrix: Schizophrenia and Other Disorders")
+```
+
+This plot suggests that there is a correlation between schizophrenia and most other disorders, except for the alcohol use disorder. We can observe that, apart from alcohol use, there is a reddish box for nearly every other disorder. This indicates that Schizophrenia is positively associated with other disorders. 
+
+#### Fitting  Mixed Linear Model 
+In this analysis, we test our hypothesis using a linear mixed model. Although the data are not perfectly normally distributed, we still prefer this approach over a generalized mixed model, as it provides a more appropriate balance between model complexity and stability for the present data structure. A generalized model would introduce additional complexity without offering a clear improvement in fit or interpretability here. As discussed earlier, the linear mixed model is therefore considered the most suitable choice for the analysis. This counts also for the following hypothesis. 
+
+Random Effects:
+
+- (1| Entity) represents the random intercept for each country or region
+
+- (1| Year) represents the random intercept for each year
+
+Fixed Effects:
+
+- The fixed effects represent the effect of each mental disorder on the prevalence of Schizophrenia
+
+
+```{r}
+model_1 <- lmer(Schizophrenia ~ Depression + Eating.disorders + Bipolar.disorder + Anxiety.disorders + Drug.use.disorders + Alcohol.use.disorders + (1|Entity) + (1|Year),  data=df) 
+summary(model_1)
+```
+
+**Outcomes**
+
+Scaled Residuals: 
+
+- Median is around 0 which is good
+
+- 1Q and 3Q  indicates that the error is around 0.4, which is pretty small and therefore also interpreted as bad
+
+- High Min and Max Values indicating that there a strong outliers
+
+Random Effects: 
+
+- Entity: only small differences in the baseline levels of schizophrenia across entities
+
+- Year: very low variance, indicating almost no systematic differences between years
+
+- Residual: very low unexplained variance 
+
+Fixed Effects: 
+
+- Very high t-values for Eating disorders, Bipolar disorder, and Alcohol use disorders indicate a strong and clear
+association with schizophrenia
+
+- Lower but still significant t-values for Anxiety disorders suggest a weaker, yet consistent relationship 
+
+- Drug use disorders show a very small and only marginal effect, indicating a weak or possibly negligible association
+
+- Depression shows no meaningful effect, as reflected by the low estimate and non-significant t-value
+
+**Result**
+Based on the model results, this hypothesis is not supported. The fixed effects show strong t-values for several predictors, indicating robust associations with schizophrenia prevalence. While exact p-values are not the primary focus in this mixed model framework, the magnitude of the t-statistics suggests statistically significant relationships for eating disorders, bipolar disorder, alcohol use disorders, and anxiety disorders. In contrast, depression and drug use disorders do not show clear evidence of an effect.
+
+#### Residuals 
+```{r}
+residuals_model_1 <- resid(model_1)
+
+ggplot(data = NULL, aes(x = residuals_model_1)) +
+  geom_histogram(binwidth = 0.001, fill = "skyblue", color = "black", alpha = 0.7) +
+  xlab("Residuals") + ylab("Frequency") +
+  ggtitle("Histogram of Residuals")
+```
+
+The residuals of the model are approximately normally distributed, which supports one of the key assumptions of linear mixed effects models. This indicates that the model adequately captures the systematic structure in the data, leaving only random noise in the unexplained variation. As a result, the statistical inference based on the model, including estimates, standard errors, and test statistics, can be considered reliable.
+
+#### Fixed Effects
+```{r}
+# Extract fixed effects estimates and standard errors
+fixed_effects <- fixef(model_1)
+
+# Convert to data frame for plotting
+fixed_data <- data.frame(
+  Term = names(fixed_effects),
+  Coefficient = fixed_effects,
+  SE = summary(model_1)$coefficients[, "Std. Error"]
+)
+
+ggplot(fixed_data, aes(x = Term, y = Coefficient, ymin = Coefficient - SE, ymax = Coefficient + SE, color = Term)) +
+  geom_pointrange() +
+  theme_minimal() +
+  ggtitle("Fixed Effects for Schizophrenia Prevalence") +
+  xlab("Predictor Variables") +
+  ylab("Coefficient Estimate") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))  # Rotate x-axis labels
+```
+
+Bipolar disorder and eating disorders show the largest coefficients, indicating the strongest associations with schizophrenia prevalence among the predictors.
+
+
+### Hypthesis 2
+**Depression is determined by the environment, i.e. the country/region a person lives in in this case.**
+
+```{r, warning=FALSE, message=FALSE}
+depression_summary <- df %>%
+  group_by(Entity) %>%
+  summarise(
+    Mean_Depression = mean(Depression, na.rm = TRUE),
+    SD_Depression = sd(Depression, na.rm = TRUE),
+    n = n()
+  )
+# Create the plot for the top regions
+top_regions <- depression_summary %>%
+  arrange(desc(Mean_Depression)) %>%
+  head(10)
+ggplot(depression_summary, aes(x = reorder(Entity, Mean_Depression), y = Mean_Depression)) +
+  geom_bar(stat = "identity", fill = "skyblue") +  # Bar plot for mean depression
+  geom_errorbar(aes(ymin = Mean_Depression - SD_Depression, ymax = Mean_Depression + SD_Depression), width = 0.2) +  # Error bars for SD
+  coord_flip() +  # Flip the axes for better readability
+  labs(title = "Mean Depression Across Regions", 
+       x = "Region", 
+       y = "Mean Depression") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1))
+
+```
+
+In this plot it is hard to see something in detail since there are too many entities. However, the important point here is the existence of high variability in terms of mean depression rates across entities. This can be seen here in the plot looking at the curve.
+
+```{r, warning=FALSE, message=FALSE}
+### Depression Worldwide in 2017 
+dep2017 <- long_df %>% filter(Year== 2017, disorder== "Depression") %>% select(Entity, prevalence_log, prevelance)
+
+world_map <- map_data("world")
+world_map2<- world_map %>%left_join(dep2017, by = c("region" = "Entity"))
+
+map1 <- ggplot()+ 
+  geom_map(data= world_map,map = world_map, 
+           aes(long,lat, map_id = region), 
+           color ="black", fill="lightgreen", linewidth=0.1)+
+  theme(panel.background = element_rect(fill="lightblue"),
+        plot.baclground = element_rect(fill="lightblue"), 
+        panel.grid.major = element_line(color = "lightblue"),
+        panel.grid.minor = element_line(color = "lightblue"),
+        axis.text.x = element_blank(),
+        axis.text.y = element_blank(),
+        axis.ticks.x = element_blank(), 
+        axis.ticks.y = element_blank())
+
+map2 <- map1 + 
+  geom_polygon(
+    data = world_map2, aes(long, lat, group = group, fill = prevelance), color= "black", linewidth = 0.1) +
+    scale_fill_gradient(low="darkblue", high="red", name = "Depression 2017")
+
+map2
+
+```
+
+The grey areas indicate missing data for certain regions within the dataset. Overall, the plot suggests no clear systematic relationship between geographical region and depression levels, as both higher and lower prevalence values are observed across all continents and there is no clear pattern. 
+
+#### Fitting Model
+```{r}
+model_2 <- lmer(Depression ~ Entity * Year + (Year || Entity), data = df)
+```
+
+Fixed Effects: 
+
+- Entity × Year: allowing interactions between Entity and Year
+
+- This allows the effect of time to differ across entities, meaning that not only baseline differences between entities are taken into account, but also that temporal trends in depression may vary depending on the specific entity
+
+Random Effects: 
+
+- (Year || Entity): each entity has its own random intercept and its own random slope for year, while assuming that both components are independent from each other
+
+
+```{r}
+model_summary <- summary(model_2)
+estimates <- model_summary$coefficients[, "Estimate"]
+sorted_estimates <- sort(estimates, decreasing = TRUE)
+# Extract t-values from the model summary
+t_values <- model_summary$coefficients[, "t value"]
+
+# Sort the t-values in decreasing order
+sorted_t_values <- sort(t_values, decreasing = TRUE)
+
+print(sorted_estimates[1:10])
+print(sorted_estimates[150:160])
+print(sorted_t_values[1:10])
+print(sorted_t_values [120:130])
+```
+
+The results show that the values are not the same across all regions. Some regions behave very similarly to the overall average, with effects close to zero and little deviation. However, a smaller number of regions differ more strongly, showing either higher or lower values compared to the general pattern. This suggests that the relationship between the modeled variables varies across regions, with most regions showing similar patterns while only a few exhibit stronger t values and estimates.
+
+**Results**
+
+The results indicate that many entity level effects are statistically significant, suggesting that depression prevalence varies across entities. While some predictors show weaker effects, the overall evidence does not strongly support the assumption of independence between entity and depression.
+
+```{r}
+residuals <- residuals(model_2)
+
+# Create a histogram of the residuals
+hist(residuals, 
+     main = "Histogram of Residuals", 
+     xlab = "Residuals", 
+     col = "lightblue", 
+     border = "black", 
+     breaks = 30)  # Adjust breaks for better visualization
+```
+
+
+### Hypothesis 3
+**Global Mental Health is getting worse over time**
+```{r}
+df_long2 <- df %>% pivot_longer(cols = c(Schizophrenia, Bipolar.disorder, Eating.disorders, Anxiety.disorders, Drug.use.disorders, Depression, Alcohol.use.disorders), names_to = "Disorder", values_to = "Prevalence")
+ggplot(df_long2, aes(x = Year, y = Prevalence, color = Disorder, group = Disorder)) +
+  geom_line() +  # Line plot to show the development over time
+  labs(
+    title = "Development of Mental Health Disorders Over Time",
+    x = "Year",
+    y = "Prevalence",
+    color = "Mental Disorder"
+  ) +
+  theme_minimal() +  # Use a minimal theme
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),  # Rotate x-axis labels for readability
+    plot.title = element_text(hjust = 0.5),  # Center the title
+    axis.title.x = element_text(size = 12),  # Increase size of x-axis title
+    axis.title.y = element_text(size = 12),  # Increase size of y-axis title
+    legend.position = "bottom"  # Place legend at the bottom
+  )
+```
+
+The plot here suggests that the global mental health did not get worse over time. We can see that there is only small differences in the disorder rates during the timeline. 
+
+#### Fitting Model 
+Fixed Effects: 
+- Year
+
+Random Effects: 
+
+- Disorder: each disorder has its own baseline 
+
+- Entity: each entity got its own baseline 
+
+```{r, warning=FALSE, message=FALSE}
+model_3 <- lmer(Prevalence ~ Year + (1 | Disorder) + (1 | Entity), data = df_long2)
+summary(model_3)
+```
+
+**Output**
+
+Residuals: 
+
+- Residuals have median zero which is good
+
+- 1Q and 3Q error really low 
+
+Random effects: 
+
+- high variability within the disorders 
+
+- low variability between entities
+
+Fixed Effects: 
+
+- very low but still positive number, in combination with t value significant 
+
+**Results**
+
+In conclusion, the linear mixed-effects analysis confirms a statistically significant global increase in the prevalence of mental health disorders over time. Even when accounting for the vast differences between specific disorders and country-level baselines, the data demonstrates a robust and steady overall rise in mental health conditions worldwide.
+
+#### Residuals 
+```{r}
+# Extract residuals from the model
+residuals_model <- residuals(model_3)
+
+# Plot the histogram of residuals
+hist(residuals_model, 
+     main = "Histogram of Residuals", 
+     xlab = "Residuals", 
+     col = "lightblue", 
+     border = "black", 
+     breaks = 30)
+```
+
+### Machine Learning vs. Statistical Learning
+In the final part of the project we compare a statistical model to a classical machine learning model, e.g. decision trees. The goal is to highlight advantages and disadvantages between both sides. 
+
+It should be noted that this is a descriptive analysis aimed at highlighting the advantages and disadvantages of different modelling approaches. Therefore, several steps are intentionally simplified for illustrative purposes and would not be applied in the same way in a real-world analysis.
+
+We want the models to learn predicting schizophrenia rates.
+
+
+#### Train Test Split
+We first split the data into training and test sets. Since this is an illustrative comparison, we keep the setup intentionally simple. For a more advanced analysis, it would be advisable to also use a validation set or apply resampleing techniques such as cross-validation.
+
+```{r}
+set.seed(123)
+smp_size <- (.75 * nrow(df))
+train_ind <- sample(seq_len(nrow(df)), size = smp_size) # random selection of rows by choosing random inices
+train <- df[train_ind, ]
+test  <- df[-train_ind, ]
+
+print(paste("Train Size:", nrow(train)))
+print(paste("Test Size:", nrow(test)))
+```
+
+#### Training a Decision tree
+In the next step, we train a Decision Tree build for regression since we have continuous data. It is important to note that there are alternative machine learning models that may perform better here. However, since this is a descriptive analysis and the focus lies on comparison rather than predictive performance, Decision Tree is a suitable choice, as it is relatively easy to interpret and provides good descriptive value.
+
+Furthermore, we train the model using only a selected number of variables. This approach is not ideal from a strictly scientific perspective, but it is used here for comparative purposes. The restriction helps to obtain a clearer visualization and a more interpretable representation of the decision tree.
+
+```{r}
+tree <- rpart(Schizophrenia ~ Bipolar.disorder + Anxiety.disorders + Eating.disorders + Alcohol.use.disorders,data= train,method = "anova") # anova defines that our target variable is continuous 
+test_pred <- predict(tree, newdata = test)
+rmse <- sqrt(mean((test_pred - test$Schizophrenia)^2))
+rmse
+rpart.plot(tree)
+```
+
+#### Prediciting by the use of a Mixed Linear Model 
+Here we use the same predictors however also include random effects in order to count for the advantages of a Mixed Linear Model.
+
+
+```{r}
+model_4 <- lmer(Schizophrenia ~  Eating.disorders + Bipolar.disorder +Anxiety.disorders + Alcohol.use.disorders  + (1 | Year),data = train)
+test_pred <- predict(model_4, newdata = test, allow.new.levels = TRUE)
+rmse <- sqrt(mean((test_pred - test$Schizophrenia)^2))
+rmse
+summary(model_4)
+```
+
+**Results**
+
+What we can observe here is that the error is slightly higher in the statistical model. In general, machine learning models tend to achieve lower prediction errors, but this often comes at the cost of interpretability and explainability.
+In contrast, statistical models typically result in higher errors, but they offer greater transparency and reproducibility. This trade-off highlights the fundamental difference between both approaches: predictive performance versus interpretability and methodological clarity as seen in this example. 
+
+
